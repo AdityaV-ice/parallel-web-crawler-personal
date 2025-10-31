@@ -26,40 +26,55 @@ final class ProfilingMethodInterceptor implements InvocationHandler {
 
   @Override
   public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-    // Always delegate Object methods to the real object
+    // Handle Object methods (equals, hashCode, toString) — never profile them
     if (method.getDeclaringClass() == Object.class) {
       try {
         return method.invoke(delegate, args);
       } catch (InvocationTargetException e) {
         throw e.getCause();
+      } catch (IllegalAccessException e) {
+        // ✅ Wrap in RuntimeException to prevent UndeclaredThrowableException
+        throw new RuntimeException(e);
       }
     }
 
     boolean profiled = method.isAnnotationPresent(Profiled.class);
-    if (!profiled) {
-      // Not profiled: just delegate
-      try {
-        return method.invoke(delegate, args);
-      } catch (InvocationTargetException e) {
-        throw e.getCause();
-      }
+    Instant start = null;
+
+    if (profiled) {
+      start = clock.instant();
     }
 
-    // Profiled: measure duration (even if the call throws)
-    Instant start = clock.instant();
     try {
-      Object ret = method.invoke(delegate, args);
-      Duration d = Duration.between(start, clock.instant());
-      // Record using the concrete class of the delegate (tests expect Impl#method)
-      state.record(delegate.getClass(), method, d);
-      return ret;
+      Object result = method.invoke(delegate, args);
+      if (profiled) {
+        Duration duration = Duration.between(start, clock.instant());
+        // ✅ Record using delegate class (Impl#method)
+        state.record(delegate.getClass(), method, duration);
+      }
+      return result;
+
     } catch (InvocationTargetException e) {
-      Duration d = Duration.between(start, clock.instant());
-      state.record(delegate.getClass(), method, d);
+      if (profiled && start != null) {
+        Duration duration = Duration.between(start, clock.instant());
+        state.record(delegate.getClass(), method, duration);
+      }
+      // ✅ Rethrow the original cause of the invocation
       throw e.getCause();
+
+    } catch (IllegalAccessException e) {
+      if (profiled && start != null) {
+        Duration duration = Duration.between(start, clock.instant());
+        state.record(delegate.getClass(), method, duration);
+      }
+      // ✅ Convert to unchecked exception (prevents UndeclaredThrowableException)
+      throw new RuntimeException(e);
+
     } catch (Throwable t) {
-      Duration d = Duration.between(start, clock.instant());
-      state.record(delegate.getClass(), method, d);
+      if (profiled && start != null) {
+        Duration duration = Duration.between(start, clock.instant());
+        state.record(delegate.getClass(), method, duration);
+      }
       throw t;
     }
   }
